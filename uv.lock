@@ -395,7 +395,7 @@ requires-dist = [{ name = "pyjoyment", git = "https://github.com/pyjoyment/Pyjoy
 
 [package.metadata.requires-dev]
 docs = [{ name = "sphinx", marker = "python_full_version >= '3.14'", specifier = ">=9.2.0" }]
-test = [{ name = "opentelemetry-proto", specifier = ">=1.46.0" }]
+test = [{ name = "opentelemetry-proto", specifier = ">=1.46.2" }]
 
 [[package]]
 name = "pyjoyment"

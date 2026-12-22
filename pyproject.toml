@@ -27,7 +27,7 @@ Documentation = "https://pyjoyment.readthedocs.io/projects/pyjo-opentelemetry/en
 [dependency-groups]
 docs = ["sphinx>=9.2.0"]
 # The messages of OTLP that t/OpenTelemetry_proto.py reads the requests with
-test = ["opentelemetry-proto>=1.46.0"]
+test = ["opentelemetry-proto>=1.46.2"]
 
 [tool.uv]
 default-groups = ["test"]
