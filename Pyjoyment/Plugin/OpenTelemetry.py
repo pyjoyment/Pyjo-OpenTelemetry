@@ -1,0 +1,195 @@
+"""
+Pyjoyment.Plugin.OpenTelemetry - OpenTelemetry plugin
+=====================================================
+::
+
+    # Pyjoyment
+    app.plugin('OpenTelemetry')
+    app.plugin('OpenTelemetry', endpoint='http://collector:4318')
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry')
+    plugin('OpenTelemetry', interval=15)
+
+:mod:`Pyjoyment.Plugin.OpenTelemetry` sends the metrics of the application and
+of Pyjoyment, ``app.metrics`` of :mod:`Pyjo.Metrics`, to a collector of
+`OpenTelemetry <https://opentelemetry.io>`_, or to a backend that takes OTLP,
+periodically while its server runs, and once more when it stops gracefully. ::
+
+    $ export OTEL_SERVICE_NAME=shop
+    $ export OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318
+    $ python myapp.py prefork
+
+The options of the plugin come before the environment variables of
+OpenTelemetry, which :mod:`Pyjo.OpenTelemetry` lists.
+
+The metrics record from the moment that the plugin is loaded, and cost nothing
+without it. The instruments of the application are those of
+:meth:`Pyjo.Metrics.Pyjo_Metrics.meter`. ::
+
+    orders = app.metrics.meter('shop').create_counter('shop.orders', unit='{order}')
+    orders.add(1, {'status': 'paid'})
+
+Each worker of :mod:`Pyjo.Server.Prefork` sends its own metrics, with a
+``service.instance.id`` of its own, as :mod:`Pyjo.OpenTelemetry.MetricReader`
+has it, and the threads of :mod:`Pyjo.Server.Prethread` send theirs together.
+In an ASGI server, the export runs from its lifespan. A server that runs no
+event loop between the requests, as WSGI, CGI or AWS Lambda, has no timer that
+would send them.
+
+Options
+-------
+
+:mod:`Pyjoyment.Plugin.OpenTelemetry` supports the following options.
+
+ca, cert, key
+~~~~~~~~~~~~~
+::
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry', ca='/etc/tls/ca.crt', cert='/etc/tls/client.crt', key='/etc/tls/client.key')
+
+The files of the certificate authority that verifies the collector, and of the
+certificate and the key of the client.
+
+compression
+~~~~~~~~~~~
+::
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry', compression='gzip')
+
+The compression of the requests, defaults to ``none``.
+
+endpoint
+~~~~~~~~
+::
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry', endpoint='https://otlp.example.com')
+
+The base URL of the collector, to which ``v1/metrics`` is added, defaults to
+``http://localhost:4318``.
+
+headers
+~~~~~~~
+::
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry', headers={'api-key': 'secret'})
+
+The headers of the requests.
+
+interval
+~~~~~~~~
+::
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry', interval=15)
+
+The time in seconds between two exports, defaults to ``60``.
+
+metrics
+~~~~~~~
+::
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry', metrics=Pyjo.Metrics.new())
+
+The :mod:`Pyjo.Metrics` to send, defaults to ``app.metrics``.
+
+timeout
+~~~~~~~
+::
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry', timeout=5)
+
+The time in seconds of an export with its retries, defaults to ``10``.
+
+See also
+--------
+
+:mod:`Pyjo.OpenTelemetry`, :mod:`Pyjo.Metrics`, https://pyjoyment.dev.
+
+Classes
+-------
+"""
+
+import Pyjo.IOLoop
+import Pyjo.Metrics.Export
+import Pyjo.Promise
+import Pyjoyment.Plugin
+
+import importlib
+import os
+
+from typing import TYPE_CHECKING, Any
+
+
+if TYPE_CHECKING:
+    import Pyjoyment
+
+
+# Pyright takes the regular package Pyjo of Pyjoyment, which hides the modules of the checkout
+_reader: Any = importlib.import_module('Pyjo.OpenTelemetry.MetricReader')
+_otlp: Any = importlib.import_module('Pyjo.OpenTelemetry.OTLP')
+
+
+class Pyjoyment_Plugin_OpenTelemetry(Pyjoyment.Plugin.object):
+    """
+    :mod:`Pyjoyment.Plugin.OpenTelemetry` inherits all methods from
+    :mod:`Pyjoyment.Plugin` and implements the following new ones.
+    """
+
+    def register(
+        self, app: 'Pyjoyment.object', conf: dict[str, Any] | None = None
+    ) -> Pyjo.Metrics.Export.MetricReader | None:
+        """::
+
+            reader = plugin.register(Pyjoyment.new())
+            reader = plugin.register(Pyjoyment.new(), {'interval': 15})
+
+        Register the hooks of the export in :mod:`Pyjoyment` application and
+        return its :mod:`Pyjo.OpenTelemetry.MetricReader`, or ``None`` when
+        ``OTEL_SDK_DISABLED`` or ``OTEL_METRICS_EXPORTER`` turns it off.
+        """
+        if _disabled():
+            return None
+        conf = conf or {}
+        options = ('ca', 'cert', 'compression', 'endpoint', 'headers', 'key', 'timeout')
+        exporter = _otlp.new(log=app.log, **{k: conf[k] for k in options if k in conf})
+        reader = _reader.new(exporter=exporter, interval=conf.get('interval'))
+        metrics: Any = given if (given := conf.get('metrics')) is not None else app.metrics
+        metrics.add_reader(reader)
+        pid = os.getpid()
+
+        # The lifespan of an ASGI server, whose event loop runs already, and which has no start of the server of its own
+        def before_server_start(server: Any, app: Any) -> None:
+            if Pyjo.IOLoop.is_running():
+                reader.start()
+
+        def after_server_start(server: Any, app: 'Pyjoyment.object') -> None:
+            if os.getpid() != pid and 'service.instance.id' in metrics.resource:
+                app.log.warn('The workers have the same service.instance.id, which mixes their metrics up')
+            reader.start()
+
+        def after_server_stop(server: Any, app: Any) -> Pyjo.Promise.object:
+            return reader.stop_p()
+
+        app.hook('before_server_start', before_server_start)
+        app.hook('after_server_start', after_server_start)
+        app.hook('after_server_stop', after_server_stop)
+        return reader
+
+
+def _disabled() -> bool:
+    if os.environ.get('OTEL_SDK_DISABLED', '').strip().lower() == 'true':
+        return True
+    exporters = os.environ.get('OTEL_METRICS_EXPORTER') or 'otlp'
+    return 'otlp' not in [name.strip() for name in exporters.split(',')]
+
+
+new = Pyjoyment_Plugin_OpenTelemetry.new
+object = Pyjoyment_Plugin_OpenTelemetry
+OpenTelemetry = Pyjoyment_Plugin_OpenTelemetry

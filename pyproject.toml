@@ -1,0 +1,101 @@
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "Pyjo-OpenTelemetry"
+version = "0.1.0.dev1"
+description = "OpenTelemetry for Pyjoyment: the metrics of an application sent with OTLP, without an SDK."
+readme = "README.md"
+license = "Artistic-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Piotr Roszatycki", email = "piotr.roszatycki@gmail.com" }]
+requires-python = ">=3.12"
+dependencies = ["Pyjoyment>=0.7.0.dev1"]
+keywords = ["pyjoyment", "plugin", "opentelemetry", "otlp", "metrics"]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3 :: Only",
+]
+
+[project.urls]
+Homepage = "https://pyjoyment.dev/"
+Documentation = "https://pyjoyment.readthedocs.io/projects/pyjo-opentelemetry/en/stable/"
+
+# Sphinx of docs/, which Read the Docs and the workflow Docs install with uv sync --group docs
+[dependency-groups]
+docs = ["sphinx>=9.2.0"]
+# The messages of OTLP that t/OpenTelemetry_proto.py reads the requests with
+test = ["opentelemetry-proto>=1.46.0"]
+
+[tool.uv]
+default-groups = ["test"]
+
+# Pyjo.Metrics is not released yet: the Git repository of Pyjoyment until its release
+[tool.uv.sources]
+Pyjoyment = { git = "https://github.com/pyjoyment/Pyjoyment", branch = "main" }
+
+# The documentation is built with Python 3.14 of Read the Docs and 3.15 of the workflow Docs, not with the lowest Python
+# of the distribution, which a new Sphinx may not support, as Sphinx 9.2 does not support 3.12
+[tool.uv.dependency-groups]
+docs = { requires-python = ">=3.14" }
+
+# Only the modules: the packages Pyjo, Pyjoyment and Pyjoyment.Plugin are those of Pyjoyment, whose namespaces
+# extend_path keeps open
+[tool.hatch.build.targets.wheel]
+only-include = ["Pyjo/OpenTelemetry", "Pyjoyment/Plugin/OpenTelemetry.py"]
+
+# The files of the distribution, as in Pyjoyment, and not the files of the tools, as .trunk
+[tool.hatch.build.targets.sdist]
+include = [
+  "/Pyjo",
+  "/Pyjoyment",
+  "/t",
+  "/examples",
+  "/docs",
+  "/.proverc",
+  "/LICENSE",
+  "/README.md",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.format]
+quote-style = "single"
+
+# The rules of Pyjoyment, whose conventions this distribution follows.
+[tool.ruff.lint]
+select = ["B", "E4", "E7", "E9", "F", "I", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test scripts import all test functions, like `use Test::More` in Perl, and the script of Pyjoyment.Lite its
+# functions, like `use Mojolicious::Lite`.
+"{t,examples}/**" = [
+  # F403 "`from Pyjo.Test import *` used; unable to detect undefined names"
+  "F403",
+  # F405 "`ok` may be undefined, or defined from star imports"
+  "F405",
+]
+
+[tool.ruff.lint.isort]
+# Pyjo modules first, then the standard library, then the others, as in Pyjoyment.
+known-first-party = ["Pyjo", "Pyjoyment"]
+section-order = [
+  "future",
+  "first-party",
+  "local-folder",
+  "standard-library",
+  "third-party",
+]
+lines-between-types = 1
+lines-after-imports = 2
+
+# The environment of uv sync, where Pyjoyment is, for pyright of Trunk too
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "off"
+strict = ["Pyjo/OpenTelemetry", "Pyjoyment/Plugin/OpenTelemetry.py"]

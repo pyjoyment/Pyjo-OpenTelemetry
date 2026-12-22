@@ -1,0 +1,66 @@
+name: Build
+
+# Checks that uv.lock matches pyproject.toml, builds the sdist and the wheel,
+# checks that the wheel has the modules and nothing of the namespaces of
+# Pyjoyment, and installs it with Pyjoyment and runs
+# examples/shop.py, outside the checkout.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - "*"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up mise
+        uses: jdx/mise-action@v5
+        with:
+          version: 2026.12.12 # datasource=github-releases depName=jdx/mise
+
+      # uv.lock has to match pyproject.toml.
+      - name: Check uv.lock
+        run: uv lock --check
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      # The packages Pyjo, Pyjoyment and Pyjoyment.Plugin are those of
+      # Pyjoyment: a wheel with their __init__.py would overwrite the files of
+      # Pyjoyment.
+      - name: Check wheel contents
+        run: |-
+          python -m zipfile -l dist/*.whl | tee wheel.txt
+          grep -q 'Pyjo/OpenTelemetry/OTLP.py' wheel.txt
+          grep -q 'Pyjoyment/Plugin/OpenTelemetry.py' wheel.txt
+          if grep -E '(Pyjo|Pyjoyment|Pyjoyment/Plugin)/__init__\.py' wheel.txt; then exit 1; fi
+
+      # The wheel in an environment of its own, outside the checkout, so that
+      # nothing comes from it, with the Pyjoyment of uv.lock, which is not on
+      # PyPI while it is the one of Git.
+      - name: Install and run the wheel
+        shell: bash
+        run: |-
+          uv venv --python "$(command -v python)" "$RUNNER_TEMP/venv"
+          uv export --frozen --no-default-groups --no-emit-project --no-hashes -o "$RUNNER_TEMP/requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" -r "$RUNNER_TEMP/requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" --no-deps dist/*.whl
+          cp examples/shop.py "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          venv/bin/python -c 'import Pyjo.OpenTelemetry as m; print(m.__version__)'
+          venv/bin/python shop.py get -M POST -c '{"amount": 42}' /orders | tee response.json
+          grep -q '"paid":true' response.json

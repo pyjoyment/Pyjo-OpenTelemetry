@@ -1,0 +1,71 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "rangeStrategy: always bump dependencies, even when the new version is already in the range.",
+    "rebaseWhen: rebase only on conflicts, to save unnecessary workflow runs.",
+    "gitIgnoredAuthors: Biome Migrate commits the migrated biome.jsonc to Renovate branches as github-actions. Without this, Renovate would see the branch as modified by someone else and stop rebasing and updating it."
+  ],
+  "extends": ["config:recommended", ":semanticCommitsDisabled"],
+  "addLabels": ["renovate"],
+  "gitIgnoredAuthors": [
+    "41898282+github-actions[bot]@users.noreply.github.com"
+  ],
+  "osvVulnerabilityAlerts": true,
+  "rangeStrategy": "bump",
+  "vulnerabilityAlerts": {
+    "description": "Security fixes must not be delayed by minimumReleaseAge.",
+    "labels": ["security"],
+    "minimumReleaseAge": "0 days"
+  },
+  "rebaseWhen": "conflicted",
+  "minimumReleaseAge": "1 day",
+  "internalChecksFilter": "strict",
+  "lockFileMaintenance": {
+    "description": [
+      "mise.lock pins a checksum and a URL per tool per platform, but a local `mise install` re-locks only the platform it runs on and silently leaves the others stale.",
+      "Lock file maintenance runs plain `mise lock`, which refreshes every tool on every platform already in the file, and `uv lock --upgrade`, which moves the dependencies of uv.lock, as Pyjoyment, to their latest releases.",
+      "Defaults are disabled and weekly, hence the explicit settings."
+    ],
+    "enabled": true,
+    "schedule": ["at any time"],
+    "automerge": true
+  },
+  "packageRules": [
+    {
+      "description": "Pyjoyment and the Pyjo-* distributions are of the same organization, so their bumps are not held by minimumReleaseAge. They are matched by name, as some of them have no URL of the source on PyPI.",
+      "matchDatasources": ["pypi"],
+      "matchPackageNames": ["/^pyjo(yment)?([-_.].+)?$/i"],
+      "minimumReleaseAge": "0 days"
+    },
+    {
+      "description": "requires-python of pyproject.toml is the lowest Python that the distribution supports, on purpose, not the Python of mise.toml, so rangeStrategy bump must not raise it.",
+      "matchManagers": ["pep621"],
+      "matchDepTypes": ["requires-python"],
+      "enabled": false
+    },
+    {
+      "description": "uv of mise.toml, the uv of the workflows, which setup-uv installs, and the action setup-uv itself are the releases of astral-sh, in one pull request, titled as the one of mise.toml, with the version of uv: Renovate drops the version from the title of a group of several versions, so the suffix gives it when setup-uv is in the group.",
+      "matchPackageNames": ["astral-sh/uv", "astral-sh/setup-uv"],
+      "groupName": "uv",
+      "group": {
+        "commitMessageTopic": "dependency uv",
+        "commitMessageSuffix": "{{#if (includes (lookupArray upgrades 'depName') 'astral-sh/setup-uv')}}{{#each upgrades}}{{#if (equals depName 'uv')}}to v{{{newVersion}}}{{/if}}{{/each}}{{/if}}"
+      }
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Renovate hints in a comment after the version.",
+      "customType": "regex",
+      "extractVersionTemplate": "^v?(?<version>.*)$",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.*\\.ya?ml$/",
+        "/^\\.trunk/trunk\\.yaml$/"
+      ],
+      "matchStrings": [
+        "(\\s+|.*?@)(?<currentValue>\\S+?)!?\\s*#\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(\\s+versioning=(?<versioning>\\S+))?(\\s+registryUrl=(?<registryUrl>\\S+))?\\s*\\n"
+      ],
+      "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver{{/if}}"
+    }
+  ]
+}
