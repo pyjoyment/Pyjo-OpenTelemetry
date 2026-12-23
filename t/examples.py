@@ -17,5 +17,9 @@ with subtest('shop.py'):
     is_ok(metrics['shop.payment.duration']['histogram']['dataPoints'][0]['count'], '2', 'payments')
     is_ok(metrics['shop.queue.size']['gauge']['dataPoints'][0]['asInt'], '1', 'queue')
     ok('http.server.request.duration' in metrics, 'requests')
+    modes = [p['attributes'][0]['value']['stringValue'] for p in metrics['process.cpu.time']['sum']['dataPoints']]
+    is_deeply_ok(modes, ['user', 'system'], 'CPU time')
+    cmp_ok(metrics['process.uptime']['gauge']['dataPoints'][0]['asDouble'], '>', 0, 'uptime')
+    is_ok(metrics['python.info']['gauge']['dataPoints'][0]['asInt'], '1', 'Python')
 
 done_testing()

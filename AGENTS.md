@@ -47,6 +47,9 @@ with the one of Pyjo-Prometheus.
 - The plugin takes the modules from `importlib.import_module` as `Any`, as
   pyright takes the regular package `Pyjo` of Pyjoyment, which hides the
   modules of the checkout.
+- The metrics of the process and of Python are those of `Pyjo.Metrics.Runtime`,
+  which the application adds to its metrics, and not an option of the plugin,
+  as every exporter of the same metrics gets them.
 
 ## Development
 

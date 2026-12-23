@@ -21,8 +21,9 @@
 `Pyjoyment.Plugin.OpenTelemetry` sends the metrics of an application and of
 Pyjoyment itself to a collector of OpenTelemetry, or to a backend that takes
 OTLP: the durations of its requests by route, the requests in progress, the
-requests of its user agent, the delay of the event loop and the workers of its
-server. `Pyjo.OpenTelemetry` sends them also without an application, with
+requests of its user agent, the delay of the event loop, the connections and
+the workers of its server, and, when the application adds them, those of the
+process and of Python. `Pyjo.OpenTelemetry` sends them also without an application, with
 OTLP over HTTP in JSON, without the SDK of OpenTelemetry.
 
 ## Installation
@@ -69,6 +70,15 @@ Each worker of the server sends its metrics every 60 seconds, and once more
 when it stops. The options of the plugin are `endpoint`, `headers`, `interval`,
 `timeout`, `compression`, `ca`, `cert`, `key` and `metrics`.
 
+The metrics of the process and of Python, as the CPU time, the memory, the
+garbage collector and the uptime, are added with one line:
+
+```python
+import Pyjo.Metrics.Runtime
+
+Pyjo.Metrics.Runtime.new(app.metrics)
+```
+
 ## Examples
 
 `examples/shop.py` is an application of `Pyjoyment.Lite` with metrics of its
@@ -76,12 +86,16 @@ own:
 
 ```python
 import Pyjo.Metrics
+import Pyjo.Metrics.Runtime
 
 from Pyjoyment.Lite import *
 
 
 # The metrics of the application and of Pyjoyment, sent to the collector of OTEL_EXPORTER_OTLP_ENDPOINT
 plugin('OpenTelemetry')
+
+# The metrics of the process and of Python, as its CPU time, its memory and its garbage collector
+Pyjo.Metrics.Runtime.new(app.metrics)
 
 # The instruments of the application, created once
 meter = app.metrics.meter('shop')

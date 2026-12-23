@@ -1,10 +1,14 @@
 import Pyjo.Metrics
+import Pyjo.Metrics.Runtime
 
 from Pyjoyment.Lite import *
 
 
 # The metrics of the application and of Pyjoyment, sent to the collector of OTEL_EXPORTER_OTLP_ENDPOINT
 plugin('OpenTelemetry')
+
+# The metrics of the process and of Python, as its CPU time, its memory and its garbage collector
+Pyjo.Metrics.Runtime.new(app.metrics)
 
 # The instruments of the application, created once
 meter = app.metrics.meter('shop')
