@@ -30,6 +30,12 @@ without it. The instruments of the application are those of
     orders = app.metrics.meter('shop').create_counter('shop.orders', unit='{order}')
     orders.add(1, {'status': 'paid'})
 
+The metrics of the process and of Python, as ``process.cpu.time`` and
+``cpython.gc.collections`` of the semantic conventions, are those of
+:mod:`Pyjo.Metrics.Runtime`, which the application adds. ::
+
+    Pyjo.Metrics.Runtime.new(app.metrics)
+
 Each worker of :mod:`Pyjo.Server.Prefork` sends its own metrics, with a
 ``service.instance.id`` of its own, as :mod:`Pyjo.OpenTelemetry.MetricReader`
 has it, and the threads of :mod:`Pyjo.Server.Prethread` send theirs together.
@@ -110,7 +116,8 @@ The time in seconds of an export with its retries, defaults to ``10``.
 See also
 --------
 
-:mod:`Pyjo.OpenTelemetry`, :mod:`Pyjo.Metrics`, https://pyjoyment.dev.
+:mod:`Pyjo.OpenTelemetry`, :mod:`Pyjo.Metrics`, :mod:`Pyjo.Metrics.Runtime`,
+https://pyjoyment.dev.
 
 Classes
 -------
