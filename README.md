@@ -68,7 +68,9 @@ python myapp.py prefork
 
 Each worker of the server sends its metrics every 60 seconds, and once more
 when it stops. The options of the plugin are `endpoint`, `headers`, `interval`,
-`timeout`, `compression`, `ca`, `cert`, `key` and `metrics`.
+`timeout`, `compression`, `ca`, `cert`, `key`, `metrics`, and, for a backend of
+a cloud without a collector, `authorize`, which adds a token or a signature to
+each request, and `max_data_points`, the most data points of a request.
 
 The metrics of the process and of Python, as the CPU time, the memory, the
 garbage collector and the uptime, are added with one line:

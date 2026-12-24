@@ -51,6 +51,16 @@ with subtest('Pyjo.OpenTelemetry.OTLP'):
     # Send the metrics that a reader of Pyjo.Metrics has collected
     otlp.export_metrics_p(reader.collect()).wait()
     is_ok(len(collector.requests), 2, 'sent')
+
+    async def token_p():
+        return 'abc'
+
+    async def authorize(tx):
+        tx.req.headers.authorization = f'Bearer {await token_p()}'
+
+    otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint, authorize=authorize, max_data_points=200)
+    otlp.export_metrics_p(reader.collect()).wait()
+    is_ok(collector.requests[2]['headers']['Authorization'], 'Bearer abc', 'authorized')
     is_ok(Pyjo.OpenTelemetry.OTLP.milliseconds('1500', 60), 1.5, 'milliseconds')
     is_ok(Pyjo.OpenTelemetry.OTLP.milliseconds(None, 60), 60, 'default')
 
@@ -71,7 +81,7 @@ with subtest('Pyjo.OpenTelemetry.MetricReader'):
     reader.start()
     Pyjo.IOLoop.timer(0.35, lambda loop: loop.stop())
     Pyjo.IOLoop.start()
-    ok(len(collector.requests) > 2, 'periodic export')
+    ok(len(collector.requests) > 3, 'periodic export')
     reader.stop_p().wait()
 
 done_testing()

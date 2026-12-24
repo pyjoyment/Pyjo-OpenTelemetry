@@ -43,11 +43,16 @@ with subtest('Options'):
     )
     isa_ok(reader, Pyjo.OpenTelemetry.MetricReader.object, 'the plugin returns the reader')
     ok(app.metrics.recording, 'the metrics record')
+    is_deeply_ok((reader.exporter.authorize, reader.exporter.max_data_points), (None, None), 'defaults')
     otlp = reader.exporter
     is_ok(str(otlp.url), 'http://collector:4318/v1/metrics', 'endpoint')
     is_deeply_ok((otlp.compression, otlp.headers, otlp.timeout), ('gzip', {'a': 'b'}, 5), 'exporter')
     is_ok(reader.interval, 15, 'interval')
     is_ok(otlp.log, app.log, 'the log of the application')
+
+    authorize = lambda tx: None  # noqa: E731
+    app, reader = application(authorize=authorize, max_data_points=200)
+    is_deeply_ok((reader.exporter.authorize, reader.exporter.max_data_points), (authorize, 200), 'backend of a cloud')
 
     metrics = Pyjo.Metrics.new()
     app, reader = application(metrics=metrics)
