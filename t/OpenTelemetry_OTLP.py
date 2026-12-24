@@ -157,6 +157,23 @@ with subtest('Failures and retries'):
     is_ok(exported(otlp), f'OTLP export to {address} failed: 400 Bad Request: bad data', 'bad data')
     is_ok(len(collector.requests), 1, 'is not sent again')
 
+    # A Status in Protobuf, as the Telemetry API of Google Cloud answers a request in JSON, and bodies that are none
+    protobuf = {'Content-Type': 'application/x-protobuf'}
+    for body, message in (
+        (b'\x08\x03\x12\x08bad data', ': bad data'),
+        (b'\x1a\x02ab\x12\xac\x02' + b'a' * 300, f': {"a" * 300}'),
+        (b'\x09' + b'0' * 8 + b'\x15' + b'0' * 4 + b'\x12\x02ok', ': ok'),
+        (b'\x08\x03', ''),
+        (b'\x08', ''),
+        (b'\xff', ''),
+        (b'\x0b\x12\x02ok', ''),
+        (b'', ''),
+    ):
+        collector = Collector((400, body, protobuf))
+        otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint)
+        failed = f'OTLP export to 127.0.0.1:{collector.port} failed: 400 Bad Request'
+        is_ok(exported(otlp), f'{failed}{message}', f'Protobuf of {len(body)} bytes')
+
     collector = Collector((503, {}, {'Retry-After': '0'}))
     otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint)
     like_ok(exported(otlp, retry=False), r'failed: 503 Service Unavailable$', 'without a retry')

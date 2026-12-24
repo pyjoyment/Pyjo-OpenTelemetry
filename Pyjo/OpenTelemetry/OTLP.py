@@ -461,9 +461,47 @@ def _object(value: Any) -> dict[str, Any]:
 
 
 def _error(res: Any) -> str:
-    # The message Status of a failure
-    message = _object(res.json()).get('message')
+    # The message Status of a failure, which the Telemetry API of Google Cloud sends in Protobuf for a request in JSON too
+    protobuf = (res.headers.content_type or '').startswith('application/x-protobuf')
+    message = _protobuf_message(res.body) if protobuf else _object(res.json()).get('message')
     return f'{res.code} {res.message or res.default_message()}' + (f': {str(message)[:500]}' if message else '')
+
+
+# The field "message" of a Status, its second one, and nothing of a body that is not one
+def _protobuf_message(body: bytes) -> str | None:
+    position = 0
+
+    def varint() -> int:
+        nonlocal position
+        value = shift = 0
+        while True:
+            byte = body[position]
+            position += 1
+            value |= (byte & 0x7F) << shift
+            if byte < 0x80:
+                return value
+            shift += 7
+
+    try:
+        while position < len(body):
+            key = varint()
+            match key & 7:
+                case 0:
+                    varint()
+                case 1:
+                    position += 8
+                case 2:
+                    size = varint()
+                    if key >> 3 == 2:
+                        return body[position : position + size].decode('utf-8', 'replace')
+                    position += size
+                case 5:
+                    position += 4
+                case _:
+                    return None
+    except IndexError:
+        pass
+    return None
 
 
 def _retry_after(value: str | None) -> float | None:
