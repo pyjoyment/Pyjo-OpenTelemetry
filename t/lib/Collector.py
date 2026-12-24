@@ -18,7 +18,7 @@ def _stop():
 
 
 # A collector of OTLP in the event loop of the test, which keeps the requests, and answers with the responses given, each
-# a status, a JSON and the headers, and then with 200
+# a status, a JSON or bytes, and the headers, and then with 200
 class Collector:
     def __init__(self, *responses):
         self.requests = []
@@ -40,10 +40,13 @@ class Collector:
             body = gzip.decompress(body)
         path, headers = str(c.req.url.path), c.req.headers.to_dict()
         self.requests.append({'path': path, 'headers': headers, 'body': body, 'json': Pyjo.JSON.decode_json(body)})
-        status, json, headers = self.responses.pop(0) if self.responses else (200, {}, {})
+        status, content, headers = self.responses.pop(0) if self.responses else (200, {}, {})
         for name, value in headers.items():
             c.res.headers.header(name, value)
-        c.render(json=json, status=status)
+        if isinstance(content, bytes):
+            c.render(data=content, status=status)
+        else:
+            c.render(json=content, status=status)
 
 
 # The metrics of a request by their names, and the resource

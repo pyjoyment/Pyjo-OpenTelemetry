@@ -87,6 +87,13 @@ with subtest('Failures'):
     is_deeply_ok(settled, [True], 'stop_p is fulfilled without a collector')
     is_ok(len(lines), 2, 'with a warning')
 
+    # A reason without a text, as the one of a coroutine that is cancelled
+    with mock.patch.object(
+        reader.exporter, 'export_metrics_p', lambda *args, **kwargs: Pyjo.Promise.reject(TimeoutError())
+    ):
+        reader.start().stop_p().wait()
+    is_ok(lines[-1], 'warn: OTLP export failed: TimeoutError', 'the name of the reason')
+
 with subtest('Threads'):
     collector = Collector.Collector()
     reader, hits = application(collector, interval=0.4)

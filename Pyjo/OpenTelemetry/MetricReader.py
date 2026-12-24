@@ -221,7 +221,8 @@ class Pyjo_OpenTelemetry_MetricReader(Pyjo.Metrics.Export.MetricReader):
 
     def _export_p(self, retry: bool = True) -> Pyjo.Promise.object:
         def failed(reason: Any = None) -> None:
-            self.exporter.log.warn(str(reason))
+            # An export that is cancelled, as the event loop ends, has a reason without a text
+            self.exporter.log.warn(str(reason) or f'OTLP export failed: {type(reason).__name__}')
 
         # A callback of an observable instrument that fails is a warning of the metrics already
         return self.export_p(retry=retry).then(lambda *args: None, failed)
