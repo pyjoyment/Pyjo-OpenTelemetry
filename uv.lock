@@ -399,8 +399,8 @@ test = [{ name = "opentelemetry-proto", specifier = ">=1.46.2" }]
 
 [[package]]
 name = "pyjoyment"
-version = "0.7.0.dev1"
-source = { git = "https://github.com/pyjoyment/Pyjoyment?branch=main#f449b60b3d5c80ba1152fdbabff3786e294ff136" }
+version = "0.7.1.dev1"
+source = { git = "https://github.com/pyjoyment/Pyjoyment?branch=main#dfec03fed5756edd2994b41cc24c5c5277dfee11" }
 
 [[package]]
 name = "requests"
