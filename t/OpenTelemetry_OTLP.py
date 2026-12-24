@@ -3,9 +3,13 @@ import Pyjo.Metrics
 import Pyjo.OpenTelemetry
 import Pyjo.OpenTelemetry.MetricReader
 import Pyjo.OpenTelemetry.OTLP
+import Pyjo.Promise
 
 from Pyjo.Test import *
 
+import gzip
+import hashlib
+import hmac
 import math
 import os
 import sys
@@ -164,7 +168,160 @@ with subtest('Failures and retries'):
     port = collector.port
     collector.daemon.stop()
     otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=f'http://127.0.0.1:{port}', timeout=0.3)
-    like_ok(exported(otlp), rf'^OTLP export to 127\.0\.0\.1:{port} failed: ', 'no collector')
+    like_ok(exported(otlp), rf'^OTLP export to 127\.0\.0\.1:{port} failed: .*\S\Z', 'no collector')
+
+with subtest('Authorization'):
+    # A signature of the body as it is sent, with a number of the attempt, as a time would be
+    signed = []
+
+    def signature(number, body):
+        return hmac.new(b'secret', number.encode() + body, hashlib.sha256).hexdigest()
+
+    async def sign(tx):
+        await Pyjo.Promise.timer(0.01)
+        signed.append(tx)
+        number = str(len(signed))
+        headers = tx.req.headers
+        headers.header('X-Number', number).header('X-Signature', signature(number, tx.req.body))
+
+    collector = Collector((503, {}, {'Retry-After': '0'}))
+    otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint, authorize=sign, headers={'Api-Key': 'secret'})
+    is_ok(exported(otlp), 'sent', 'a coroutine function')
+    is_deeply_ok([r['headers']['X-Number'] for r in collector.requests], ['1', '2'], 'called for each attempt')
+    ok(signed[0] is not signed[1], 'each attempt is a request of its own')
+    for request in collector.requests:
+        got = request['headers']['X-Signature']
+        is_ok(got, signature(request['headers']['X-Number'], request['body']), 'the signature is valid')
+        is_ok(request['headers']['Api-Key'], 'secret', 'the header of the exporter')
+
+    otlp.compression = 'gzip'
+    is_ok(exported(otlp), 'sent', 'compressed')
+    is_ok(signed[2].req.headers.header('Content-Encoding'), 'gzip', 'called after the compression')
+    is_ok(gzip.decompress(signed[2].req.body), collector.requests[2]['body'], 'with the compressed body')
+    got = collector.requests[2]['headers']['X-Signature']
+    is_ok(got, signature('3', signed[2].req.body), 'the signature is of the compressed body')
+
+    def token(tx):
+        tx.req.headers.authorization = 'Bearer abc'
+
+    collector = Collector()
+    otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint, authorize=token)
+    is_ok(exported(otlp), 'sent', 'a function')
+    otlp.authorize = lambda tx: Pyjo.Promise.timer(0.01).then(lambda *args: token(tx))
+    is_ok(exported(otlp), 'sent', 'a promise')
+    got = [request['headers']['Authorization'] for request in collector.requests]
+    is_deeply_ok(got, ['Bearer abc'] * 2, 'token')
+
+    def broken(tx):
+        raise RuntimeError('no credentials')
+
+    failed = f'OTLP export to 127.0.0.1:{collector.port} failed: the request is not authorized: '
+    otlp.authorize = broken
+    is_ok(exported(otlp), f'{failed}no credentials', 'an exception')
+    otlp.authorize = lambda tx: Pyjo.Promise.reject('no token')
+    is_ok(exported(otlp), f'{failed}no token', 'a rejected promise')
+    otlp.authorize, otlp.timeout = lambda tx: Pyjo.Promise.new(), 0.1
+    is_ok(exported(otlp), f'{failed}no time left', 'a promise that is not settled within the timeout')
+
+    ended = []
+
+    async def forever(tx):
+        try:
+            await Pyjo.Promise.timer(30)
+        finally:
+            ended.append(tx)
+
+    otlp.authorize = forever
+    is_ok(exported(otlp), f'{failed}no time left', 'a coroutine that does not end within the timeout')
+    Pyjo.Promise.timer(0.01).wait()
+    is_ok(len(ended), 1, 'is cancelled')
+    is_ok(len(collector.requests), 2, 'nothing is sent')
+
+with subtest('Most data points of a request'):
+
+    def record(meter):
+        orders = meter.create_counter('orders')
+        for i in range(5):
+            orders.add(i + 1, {'i': i})
+        meter.create_gauge('temperature').set(21.5)
+        duration = meter.create_histogram('duration', unit='s')
+        for i in range(2):
+            duration.record(i, {'i': i})
+
+    # The metrics of the requests, as pairs of a name and the number of its data points
+    def points(collector):
+        return [
+            [
+                (metric['name'], len(next(value for value in metric.values() if isinstance(value, dict))['dataPoints']))
+                for metric in request['json']['resourceMetrics'][0]['scopeMetrics'][0]['metrics']
+            ]
+            for request in collector.requests
+        ]
+
+    data = collected(record, version='1.0', schema_url='https://example.com/1')
+    partial = {'partialSuccess': {'rejectedDataPoints': '1', 'errorMessage': 'too old'}}
+    collector = Collector((200, {}, {}), (200, partial, {}), (200, partial, {}))
+    log, lines = logger()
+    otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint, log=log, max_data_points=3)
+    is_ok(exported(otlp, data), 'sent', 'sent')
+    expected = [[('orders', 3)], [('orders', 2), ('temperature', 1)], [('duration', 2)]]
+    is_deeply_ok(points(collector), expected, 'three requests')
+    first, second, third = (request['json']['resourceMetrics'][0] for request in collector.requests)
+    is_deeply_ok(second['resource'], first['resource'], 'the same resource')
+    is_deeply_ok(second['scopeMetrics'][0]['scope'], {'name': 'test', 'version': '1.0'}, 'the same scope')
+    is_ok(third['scopeMetrics'][0]['schemaUrl'], 'https://example.com/1', 'the same schema')
+    sums = [part['scopeMetrics'][0]['metrics'][0]['sum'] for part in (first, second)]
+    is_deeply_ok([(s['isMonotonic'], s['aggregationTemporality']) for s in sums], [(True, 2)] * 2, 'the same kind')
+    got = [point['asInt'] for s in sums for point in s['dataPoints']]
+    is_deeply_ok(got, ['1', '2', '3', '4', '5'], 'each data point once')
+    is_deeply_ok(lines, ['warn: OTLP export: 1 data points rejected: too old'] * 2, 'warning of each request')
+
+    for limit, requests in ((8, 1), (7, 2), (1, 8), (None, 1)):
+        collector = Collector()
+        otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint, max_data_points=limit)
+        is_ok(exported(otlp, data), 'sent', f'{limit} data points')
+        is_ok(len(collector.requests), requests, 'requests')
+    is_ok(otlp.export_metrics_p(collected(lambda meter: None)).wait(), None, 'without metrics')
+
+    # Meters of their own in a request
+    metrics = Pyjo.Metrics.new()
+    reader = Pyjo.Metrics.Export.MetricReader.new()
+    metrics.add_reader(reader)
+    for name in ('a', 'b', 'c'):
+        metrics.meter(name).create_counter('hits').add(1)
+    collector = Collector()
+    otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint, max_data_points=2)
+    is_ok(exported(otlp, reader.collect()), 'sent', 'meters')
+    got = [
+        [scope_metrics['scope']['name'] for scope_metrics in request['json']['resourceMetrics'][0]['scopeMetrics']]
+        for request in collector.requests
+    ]
+    is_deeply_ok(got, [['a', 'b'], ['c']], 'scopes')
+
+    # A request that fails does not stop the ones after it, and is sent again alone
+    bad = (400, {'message': 'bad data'}, {})
+    collector = Collector(bad, (503, {}, {'Retry-After': '0'}), (200, {}, {}), bad)
+    otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint, max_data_points=3)
+    failed = f'OTLP export to 127.0.0.1:{collector.port} failed'
+    is_ok(exported(otlp, data), f'{failed} for 2 of 3 requests: 400 Bad Request: bad data', 'two requests fail')
+    is_deeply_ok(points(collector), [expected[0], expected[1], expected[1], expected[2]], 'every request is sent')
+
+    collector = Collector(bad, (403, {}, {}))
+    otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint, max_data_points=3)
+    like_ok(exported(otlp, data), r' for 2 of 3 requests: 400 Bad Request: bad data; 403 Forbidden$', 'both errors')
+
+    calls = []
+
+    def slow(tx):
+        calls.append(tx)
+        return Pyjo.Promise.timer(0.2) if len(calls) == 2 else None
+
+    collector = Collector()
+    otlp = Pyjo.OpenTelemetry.OTLP.new(endpoint=collector.endpoint, authorize=slow, max_data_points=3, timeout=0.15)
+    like_ok(exported(otlp, data), r' for 2 of 3 requests: .*no time left', 'one timeout for all requests')
+    is_ok(len(collector.requests), 1, 'only the first one is sent')
+
+    throws_ok(lambda: Pyjo.OpenTelemetry.OTLP.new(max_data_points=0), ValueError, 'no data points')
 
 with subtest('Environment'):
     otlp = Pyjo.OpenTelemetry.OTLP.new()

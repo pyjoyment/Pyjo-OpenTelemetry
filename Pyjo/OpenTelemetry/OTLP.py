@@ -26,6 +26,22 @@ without a response, is sent again, after the time of ``Retry-After`` or an
 exponential backoff with jitter, until :attr:`~Pyjo_OpenTelemetry_OTLP.timeout`
 is over. The requests of the exporter are not in the metrics themselves.
 
+Backends of clouds
+------------------
+
+A backend may take the metrics without a collector, and authorize each request
+with a token that expires or with its signature, and limit its data points.
+:attr:`~Pyjo_OpenTelemetry_OTLP.authorize` changes the request before it is
+sent, and :attr:`~Pyjo_OpenTelemetry_OTLP.max_data_points` splits an export into
+several requests. ::
+
+    async def authorize(tx):
+        tx.req.headers.authorization = f'Bearer {await token_p()}'
+
+    otlp = Pyjo.OpenTelemetry.OTLP.new(
+        endpoint='https://otlp.example.com', authorize=authorize, max_data_points=200
+    )
+
 See also
 --------
 
@@ -37,16 +53,21 @@ Classes
 """
 
 import Pyjo.Base
+import Pyjo.Collection
+import Pyjo.IOLoop
 import Pyjo.Log
 import Pyjo.Metrics
 import Pyjo.Metrics.Export
 import Pyjo.Promise
+import Pyjo.Transaction.HTTP
 import Pyjo.URL
 import Pyjo.UserAgent
 
 from . import __version__
 
+import dataclasses
 import gzip
+import itertools
 import json
 import math
 import os
@@ -54,7 +75,7 @@ import random
 import time
 import urllib.parse
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any, cast
 
 
@@ -73,6 +94,9 @@ _RETRYABLE = frozenset((429, 502, 503, 504))
 
 _INT64 = range(-(2**63), 2**63)
 
+type Authorize = Callable[[Pyjo.Transaction.HTTP.object], Any]
+type _Entry = tuple[Pyjo.Metrics.Export.ResourceMetrics, Pyjo.Metrics.Export.ScopeMetrics, Pyjo.Metrics.Export.Metric]
+
 
 class Pyjo_OpenTelemetry_OTLP(Pyjo.Base.object):
     """
@@ -83,6 +107,7 @@ class Pyjo_OpenTelemetry_OTLP(Pyjo.Base.object):
     def __init__(
         self,
         *,
+        authorize: Authorize | None = None,
         ca: str | None = None,
         cert: str | None = None,
         compression: str | None = None,
@@ -90,6 +115,7 @@ class Pyjo_OpenTelemetry_OTLP(Pyjo.Base.object):
         headers: Mapping[str, str] | None = None,
         key: str | None = None,
         log: Pyjo.Log.object | None = None,
+        max_data_points: int | None = None,
         timeout: float | None = None,
     ) -> None:
         """::
@@ -107,6 +133,20 @@ class Pyjo_OpenTelemetry_OTLP(Pyjo.Base.object):
             otlp.log = app.log
 
         The log of the warnings, defaults to a :mod:`Pyjo.Log` object.
+        """
+
+        self.authorize = authorize
+        """::
+
+            authorize = otlp.authorize
+            otlp.authorize = lambda tx: tx.req.headers.header('Authorization', f'Bearer {token()}')
+
+        A callable that gets the :mod:`Pyjo.Transaction.HTTP` of each request
+        before it is sent, with its headers and its body as they are sent,
+        compressed too, and changes it in place, as with the signature of the
+        request. It may return a promise or be a coroutine function, which the
+        request waits for within :attr:`timeout`. A request that is sent again
+        is a new one, which it gets too, and one that it fails for is not sent.
         """
 
         self.ca = ca or _env('CERTIFICATE')
@@ -175,13 +215,28 @@ class Pyjo_OpenTelemetry_OTLP(Pyjo.Base.object):
         The file of the key of the client.
         """
 
+        self.max_data_points = max_data_points
+        """::
+
+            max_data_points = otlp.max_data_points
+            otlp.max_data_points = 200
+
+        The most data points of a request, each the value of a metric with its
+        attributes, without a limit by default. An export with more of them is
+        sent in several requests, one after another on the same connection, and
+        a metric with more of them is split too.
+        """
+        if max_data_points is not None and max_data_points < 1:
+            raise ValueError(f'The most data points of a request of OTLP is not positive: {max_data_points}')
+
         self.timeout: float = timeout if timeout is not None else milliseconds(_env('TIMEOUT'), 10)
         """::
 
             seconds = otlp.timeout
             otlp.timeout = 5
 
-        The time in seconds of an export with its retries, defaults to ``10``.
+        The time in seconds of an export with all its requests and their
+        retries, defaults to ``10``.
         """
 
         if (protocol := _env('PROTOCOL')) and protocol != PROTOCOL:
@@ -216,24 +271,19 @@ class Pyjo_OpenTelemetry_OTLP(Pyjo.Base.object):
         Send the metrics, and return a promise that is fulfilled once the
         collector has taken them, or rejected when it has not within
         :attr:`timeout`. Metrics that the collector rejects a part of are a
-        warning in :attr:`log`, and nothing is sent without metrics.
+        warning in :attr:`log`, and nothing is sent without metrics. One of
+        several requests that fails does not stop the ones after it, and the
+        promise is rejected with the errors of all of them.
         """
-        request = self.encode_metrics(data)
-        if not request['resourceMetrics']:
-            return Pyjo.Promise.resolve()
-        body = json.dumps(request, ensure_ascii=False, separators=(',', ':')).encode('utf-8', 'replace')
-        return Pyjo.Promise.new(self._send(self.url, body, retry))
+        if self.max_data_points is not None:
+            batches = list(_batches(data, self.max_data_points))
+        else:
+            batches = [data] if any(metrics.scope_metrics for metrics in data.resource_metrics) else []
+        return Pyjo.Promise.new(self._send(self.url, batches, retry)) if batches else Pyjo.Promise.resolve()
 
-    async def _send(self, url: Pyjo.URL.object, body: bytes, retry: bool) -> None:
-        if len(body) > MAX_REQUEST_SIZE:
-            raise RuntimeError(f'OTLP request of {len(body)} bytes is larger than {MAX_REQUEST_SIZE}')
-        headers = {'Content-Type': 'application/json', **self.headers}
-        if self.compression == 'gzip':
-            body = gzip.compress(body, mtime=0)
-            headers['Content-Encoding'] = 'gzip'
-
+    async def _send(self, url: Pyjo.URL.object, batches: list[Pyjo.Metrics.Export.MetricsData], retry: bool) -> None:
         deadline = time.monotonic() + self.timeout
-        attempt = 0
+        errors: list[str] = []
 
         # A user agent of its own for the export, whose connection does not wait for the next one, with metrics that nobody
         # reads, as its requests would be a part of the next export
@@ -246,25 +296,78 @@ class Pyjo_OpenTelemetry_OTLP(Pyjo.Base.object):
             metrics=Pyjo.Metrics.new(),
         ) as ua:
             ua.transactor.name = f'OTel-OTLP-Exporter-Pyjoyment/{__version__}'
-            while True:
-                left = max(0.001, deadline - time.monotonic())
-                ua.connect_timeout = ua.inactivity_timeout = ua.request_timeout = left
-                after: float | None = None
-                try:
-                    tx = await ua.post_p(url, headers, body)
-                except Exception as e:
-                    error, retryable = str(e), True
-                else:
-                    if tx.res.is_success:
-                        return self._accepted(tx.res.json())
-                    error, retryable = _error(tx.res), tx.res.code in _RETRYABLE
-                    after = _retry_after(tx.res.headers.header('Retry-After'))
+            for batch in batches:
+                if (error := await self._send_batch(ua, url, batch, deadline, retry)) is not None:
+                    errors.append(error)
 
-                wait: float = after if after is not None else math.ldexp(random.uniform(0.5, 1), attempt)
-                if not retry or not retryable or time.monotonic() + wait >= deadline:
-                    raise RuntimeError(f'OTLP export to {url.host_port} failed: {error}')
-                await Pyjo.Promise.timer(wait)
-                attempt += 1
+        if errors:
+            part = f' for {len(errors)} of {len(batches)} requests' if len(batches) > 1 else ''
+            raise RuntimeError(f'OTLP export to {url.host_port} failed{part}: {"; ".join(dict.fromkeys(errors))}')
+
+    # Send a request until the collector takes it, or return the error
+    async def _send_batch(
+        self,
+        ua: Pyjo.UserAgent.object,
+        url: Pyjo.URL.object,
+        batch: Pyjo.Metrics.Export.MetricsData,
+        deadline: float,
+        retry: bool,
+    ) -> str | None:
+        body = json.dumps(self.encode_metrics(batch), ensure_ascii=False, separators=(',', ':'))
+        content = body.encode('utf-8', 'replace')
+        if len(content) > MAX_REQUEST_SIZE:
+            return f'the request of {len(content)} bytes is larger than {MAX_REQUEST_SIZE}'
+        headers = {'Content-Type': 'application/json', **self.headers}
+        if self.compression == 'gzip':
+            content = gzip.compress(content, mtime=0)
+            headers['Content-Encoding'] = 'gzip'
+
+        for attempt in itertools.count():
+            # The signature of a request has its time, so each attempt is a request of its own
+            tx = ua.build_tx('POST', url, headers, content)
+            try:
+                await self._authorize(tx, deadline)
+            except Exception as e:
+                return f'the request is not authorized: {str(e).rstrip()}'
+
+            if (left := deadline - time.monotonic()) <= 0:
+                return 'no time left'
+            ua.connect_timeout = ua.inactivity_timeout = ua.request_timeout = left
+            after: float | None = None
+            try:
+                tx = await ua.start_p(tx)
+            except Exception as e:
+                error, retryable = str(e).rstrip(), True
+            else:
+                if tx.res.is_success:
+                    self._accepted(tx.res.json())
+                    return None
+                error, retryable = _error(tx.res), tx.res.code in _RETRYABLE
+                after = _retry_after(tx.res.headers.header('Retry-After'))
+
+            wait: float = after if after is not None else math.ldexp(random.uniform(0.5, 1), attempt)
+            if not retry or not retryable or time.monotonic() + wait >= deadline:
+                return error
+            await Pyjo.Promise.timer(wait)
+        return None
+
+    # The timer is removed, as one of Pyjo.Promise.timeout would keep the event loop running after the export
+    async def _authorize(self, tx: Pyjo.Transaction.HTTP.object, deadline: float) -> None:
+        result = self.authorize(tx) if self.authorize is not None else None
+        if not isinstance(result, Awaitable):
+            return
+        own = not isinstance(result, Pyjo.Promise.object)
+        promise = Pyjo.Promise.new(cast(Awaitable[Any], result)) if own else result
+        late = Pyjo.Promise.new()
+        left = max(0, deadline - time.monotonic())
+        id = Pyjo.IOLoop.timer(left, lambda loop: late.reject('no time left'))
+        try:
+            await Pyjo.Promise.race(promise, late)
+        finally:
+            Pyjo.IOLoop.remove(id)
+            # A coroutine is of this request, while others may wait for a promise, as of a token
+            if own:
+                promise.cancel()
 
     # The collector has taken the request, but may have rejected a part of it, which is not sent again
     def _accepted(self, response: Any) -> None:
@@ -272,6 +375,48 @@ class Pyjo_OpenTelemetry_OTLP(Pyjo.Base.object):
         rejected, message = partial.get('rejectedDataPoints') or 0, partial.get('errorMessage') or ''
         if str(rejected) != '0' or message:
             self.log.warn(f'OTLP export: {rejected} data points rejected: {str(message)[:500]}')
+
+
+# The metrics in parts that have a number of data points at most, in the order of the metrics
+def _batches(data: Pyjo.Metrics.Export.MetricsData, limit: int) -> Iterator[Pyjo.Metrics.Export.MetricsData]:
+    batch: list[_Entry] = []
+    room = limit
+    for resource_metrics in data.resource_metrics:
+        for scope_metrics in resource_metrics.scope_metrics:
+            for metric in scope_metrics.metrics:
+                points = metric.data.data_points
+                start = 0
+                while start < len(points):
+                    part: Any = Pyjo.Collection.object(points[start : start + room])
+                    part_metric = dataclasses.replace(metric, data=dataclasses.replace(metric.data, data_points=part))
+                    batch.append((resource_metrics, scope_metrics, part_metric))
+                    start += len(part)
+                    room -= len(part)
+                    if not room:
+                        yield _joined(batch)
+                        batch, room = [], limit
+    if batch:
+        yield _joined(batch)
+
+
+# The metrics of a part under their resources and scopes again
+def _joined(batch: list[_Entry]) -> Pyjo.Metrics.Export.MetricsData:
+    return Pyjo.Metrics.Export.MetricsData(
+        resource_metrics=Pyjo.Collection.object(
+            dataclasses.replace(
+                resource[0][0],
+                scope_metrics=Pyjo.Collection.object(
+                    dataclasses.replace(scope[0][1], metrics=Pyjo.Collection.object(entry[2] for entry in scope))
+                    for scope in _grouped(resource, 1)
+                ),
+            )
+            for resource in _grouped(batch, 0)
+        )
+    )
+
+
+def _grouped(entries: list[_Entry], index: int) -> Iterator[list[_Entry]]:
+    return (list(group) for _, group in itertools.groupby(entries, key=lambda entry: id(entry[index])))
 
 
 # A variable of the metrics, or the one of every signal

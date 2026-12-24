@@ -48,6 +48,21 @@ Options
 
 :mod:`Pyjoyment.Plugin.OpenTelemetry` supports the following options.
 
+authorize
+~~~~~~~~~
+::
+
+    # Pyjoyment.Lite
+    async def authorize(tx):
+        tx.req.headers.authorization = f'Bearer {await token_p()}'
+
+    plugin('OpenTelemetry', endpoint='https://otlp.example.com', authorize=authorize)
+
+A callable that gets the :mod:`Pyjo.Transaction.HTTP` of each request before it
+is sent and changes it, as with a token that expires or the signature of the
+request, for a backend that takes the metrics without a collector. It may
+return a promise or be a coroutine function.
+
 ca, cert, key
 ~~~~~~~~~~~~~
 ::
@@ -95,6 +110,16 @@ interval
 
 The time in seconds between two exports, defaults to ``60``.
 
+max_data_points
+~~~~~~~~~~~~~~~
+::
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry', max_data_points=200)
+
+The most data points of a request, as a backend may limit them, without a limit
+by default. An export with more of them is sent in several requests.
+
 metrics
 ~~~~~~~
 ::
@@ -111,7 +136,12 @@ timeout
     # Pyjoyment.Lite
     plugin('OpenTelemetry', timeout=5)
 
-The time in seconds of an export with its retries, defaults to ``10``.
+The time in seconds of an export with all its requests and their retries,
+defaults to ``10``. The last export comes after the graceful stop of the server,
+without a retry, so both have to fit in the time that a platform gives the
+server after ``TERM``, as the 10 seconds of Google Cloud Run. ::
+
+    $ python myapp.py prefork --graceful-timeout 4
 
 See also
 --------
@@ -164,7 +194,17 @@ class Pyjoyment_Plugin_OpenTelemetry(Pyjoyment.Plugin.object):
         if _disabled():
             return None
         conf = conf or {}
-        options = ('ca', 'cert', 'compression', 'endpoint', 'headers', 'key', 'timeout')
+        options = (
+            'authorize',
+            'ca',
+            'cert',
+            'compression',
+            'endpoint',
+            'headers',
+            'key',
+            'max_data_points',
+            'timeout',
+        )
         exporter = _otlp.new(log=app.log, **{k: conf[k] for k in options if k in conf})
         reader = _reader.new(exporter=exporter, interval=conf.get('interval'))
         metrics: Any = given if (given := conf.get('metrics')) is not None else app.metrics

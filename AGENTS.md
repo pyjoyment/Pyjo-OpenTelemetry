@@ -28,6 +28,16 @@ with the one of Pyjo-Prometheus.
 - `timeout` is the time of the whole export with its retries, which the
   specification does not let a retry begin anew. The last export of a server
   that stops is not retried.
+- `authorize` and `max_data_points` are what a backend of a cloud needs without
+  a collector. The distribution knows no cloud: the application gives it the
+  callable of another distribution, and none of them depends on the other.
+  `authorize` gets the whole transaction, after the compression, as a signature
+  is of the body too, and once for each attempt, as it has a time. It is not
+  called again when it fails, as the retries of a token are those of whoever
+  asks for it.
+- The requests of a split export go one after another, on one connection and
+  within one `timeout`. A failure that is sent again, as a 503, is one of the
+  backend rather than of the request, so the ones after it wait.
 - Each process sends its own metrics, and `workers` of the reader is false, as
   the backend would sum them again. The reader gives the resource a
   `service.instance.id` of the process, which the state of a fork starts anew,
