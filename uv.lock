@@ -391,7 +391,7 @@ test = [
 docs = ">=3.14"
 
 [package.metadata]
-requires-dist = [{ name = "pyjoyment", git = "https://github.com/pyjoyment/Pyjoyment?branch=main" }]
+requires-dist = [{ name = "pyjoyment", specifier = ">=0.7.0" }]
 
 [package.metadata.requires-dev]
 docs = [{ name = "sphinx", marker = "python_full_version >= '3.14'", specifier = ">=9.2.0" }]
@@ -399,8 +399,12 @@ test = [{ name = "opentelemetry-proto", specifier = ">=1.46.2" }]
 
 [[package]]
 name = "pyjoyment"
-version = "0.7.0.dev1"
-source = { git = "https://github.com/pyjoyment/Pyjoyment?branch=main#f449b60b3d5c80ba1152fdbabff3786e294ff136" }
+version = "0.7.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c9/cd/eb53c835b2afbef208c6d1cb751e2878bfbc1ba882f803033d3b34b2cba2/pyjoyment-0.7.0.tar.gz", hash = "sha256:e1cee6aea11c2b8ce137d38e6da26d906ec5a7bd35168ac5e5fb1565ea9fb728", size = 2394644, upload-time = "2026-12-24T13:01:10.273Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/93/68/0927f3ba72a54e8a1769a4cd65807ab7ce4c5328fbb8c0ffcac584a95a76/pyjoyment-0.7.0-py3-none-any.whl", hash = "sha256:7e47ff996de0a135cae1ab048c9fc3aa2d8d3bba89677883266f1ae2a9ce29c4", size = 1410706, upload-time = "2026-12-24T13:01:08.464Z" },
+]
 
 [[package]]
 name = "requests"
