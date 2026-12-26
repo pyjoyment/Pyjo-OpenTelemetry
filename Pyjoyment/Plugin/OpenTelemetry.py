@@ -40,8 +40,28 @@ Each worker of :mod:`Pyjo.Server.Prefork` sends its own metrics, with a
 ``service.instance.id`` of its own, as :mod:`Pyjo.OpenTelemetry.MetricReader`
 has it, and the threads of :mod:`Pyjo.Server.Prethread` send theirs together.
 In an ASGI server, the export runs from its lifespan. A server that runs no
-event loop between the requests, as WSGI, CGI or AWS Lambda, has no timer that
-would send them.
+event loop between the requests, as WSGI or CGI, has no timer that would send
+them.
+
+AWS Lambda
+----------
+
+Lambda freezes an event function between its invocations, so the plugin sends
+the metrics at the end of each invocation of :mod:`Pyjo.Server.Lambda` instead
+of periodically, once, without a retry, as the next export has the values of one
+that failed. The invocation waits for it, and so does the client, unless the
+response is a stream, so a collector near the function, as one of a Lambda
+extension on ``http://localhost:4318``, and a short ``timeout`` keep it short.
+The export leaves the last half a second of the time of the invocation to the
+response. ::
+
+    # Pyjoyment.Lite
+    plugin('OpenTelemetry', timeout=1)
+
+    handler = app.start()
+
+Each environment of the function is an instance of the service, with a
+``service.instance.id`` of its own.
 
 Options
 -------
@@ -108,7 +128,8 @@ interval
     # Pyjoyment.Lite
     plugin('OpenTelemetry', interval=15)
 
-The time in seconds between two exports, defaults to ``60``.
+The time in seconds between two exports, defaults to ``60``. On AWS Lambda, each
+invocation has an export instead.
 
 max_data_points
 ~~~~~~~~~~~~~~~
@@ -147,7 +168,7 @@ See also
 --------
 
 :mod:`Pyjo.OpenTelemetry`, :mod:`Pyjo.Metrics`, :mod:`Pyjo.Metrics.Runtime`,
-https://pyjoyment.dev.
+:mod:`Pyjo.Server.Lambda`, https://pyjoyment.dev.
 
 Classes
 -------
@@ -171,6 +192,10 @@ if TYPE_CHECKING:
 # Pyright takes the regular package Pyjo of Pyjoyment, which hides the modules of the checkout
 _reader: Any = importlib.import_module('Pyjo.OpenTelemetry.MetricReader')
 _otlp: Any = importlib.import_module('Pyjo.OpenTelemetry.OTLP')
+
+
+# The seconds of an invocation of AWS Lambda that an export leaves to its response
+RESERVE = 0.5
 
 
 class Pyjoyment_Plugin_OpenTelemetry(Pyjoyment.Plugin.object):
@@ -224,6 +249,19 @@ class Pyjoyment_Plugin_OpenTelemetry(Pyjoyment.Plugin.object):
         def after_server_stop(server: Any, app: Any) -> Pyjo.Promise.object:
             return reader.stop_p()
 
+        # The end of an invocation of AWS Lambda, after the server has recorded the duration of the request in its own
+        # subscriber, and before Lambda freezes the process, where no timer runs and after_server_stop never comes
+        def finish(tx: Any) -> None:
+            context = tx.req.env.get('lambda.context')
+            left = context.get_remaining_time_in_millis() / 1000 - RESERVE if context is not None else None
+            if left is None or left > 0:
+                reader.flush(timeout=left)
+
+        def before_dispatch(c: Any) -> None:
+            if 'lambda.event' in c.req.env:
+                c.tx.on('finish', finish)
+
+        app.hook('before_dispatch', before_dispatch)
         app.hook('before_server_start', before_server_start)
         app.hook('after_server_start', after_server_start)
         app.hook('after_server_stop', after_server_stop)

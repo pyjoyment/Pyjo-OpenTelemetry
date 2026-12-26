@@ -118,7 +118,7 @@ class Pyjo_OpenTelemetry_MetricReader(Pyjo.Metrics.Export.MetricReader):
     # The state of the process, which a fork starts anew, with a lock of its own, as a thread of the parent may have held it
     def _reset(self) -> None:
         self._pid = os.getpid()
-        self._instance = str(uuid.uuid4())
+        self._instance: str | None = None
         self._lock = threading.Lock()
         self._due = 0.0
         self._exporting = False
@@ -139,15 +139,22 @@ class Pyjo_OpenTelemetry_MetricReader(Pyjo.Metrics.Export.MetricReader):
         self._process()
         data = super().collect()
 
+        # Not before the first metrics, as each environment of AWS Lambda that SnapStart restores has the state of one
+        # initialization
+        with self._lock:
+            if self._instance is None:
+                self._instance = str(uuid.uuid4())
+            id = self._instance
+
         def instance(metrics: Pyjo.Metrics.Export.ResourceMetrics) -> Pyjo.Metrics.Export.ResourceMetrics:
-            attributes = {INSTANCE: self._instance, **metrics.resource.attributes}
+            attributes = {INSTANCE: id, **metrics.resource.attributes}
             return dataclasses.replace(metrics, resource=dataclasses.replace(metrics.resource, attributes=attributes))
 
         return Pyjo.Metrics.Export.MetricsData(
             resource_metrics=Pyjo.Collection.object(instance(metrics) for metrics in data.resource_metrics)
         )
 
-    def export_p(self, retry: bool = True) -> Pyjo.Promise.object:
+    def export_p(self, retry: bool = True, timeout: float | None = None) -> Pyjo.Promise.object:
         """::
 
             promise = reader.export_p()
@@ -156,7 +163,22 @@ class Pyjo_OpenTelemetry_MetricReader(Pyjo.Metrics.Export.MetricReader):
         Collect the metrics and send them, and return a promise of
         :meth:`Pyjo.OpenTelemetry.OTLP.Pyjo_OpenTelemetry_OTLP.export_metrics_p`.
         """
-        return self.exporter.export_metrics_p(self.collect(), retry=retry)
+        return self.exporter.export_metrics_p(self.collect(), retry=retry, timeout=timeout)
+
+    def flush(self, timeout: float | None = None) -> None:
+        """::
+
+            reader.flush()
+            reader.flush(timeout=1)
+
+        Export the metrics and wait for it, for a program whose event loop does
+        not run all the time, as an event function of AWS Lambda. It has no
+        retry, and an export that fails is a warning in the log of the
+        :attr:`exporter`, as :meth:`start` has it. The timeout in seconds only
+        shortens the one of the :attr:`exporter`. In an event loop that runs
+        already, the export goes on without waiting for it.
+        """
+        self._export_p(retry=False, timeout=timeout).wait()
 
     def start(self) -> Self:
         """::
@@ -219,13 +241,13 @@ class Pyjo_OpenTelemetry_MetricReader(Pyjo.Metrics.Export.MetricReader):
     def _exported(self, *args: Any) -> None:
         self._exporting = False
 
-    def _export_p(self, retry: bool = True) -> Pyjo.Promise.object:
+    def _export_p(self, retry: bool = True, timeout: float | None = None) -> Pyjo.Promise.object:
         def failed(reason: Any = None) -> None:
             # An export that is cancelled, as the event loop ends, has a reason without a text
             self.exporter.log.warn(str(reason) or f'OTLP export failed: {type(reason).__name__}')
 
         # A callback of an observable instrument that fails is a warning of the metrics already
-        return self.export_p(retry=retry).then(lambda *args: None, failed)
+        return self.export_p(retry=retry, timeout=timeout).then(lambda *args: None, failed)
 
 
 new = Pyjo_OpenTelemetry_MetricReader.new

@@ -54,6 +54,16 @@ with the one of Pyjo-Prometheus.
   but `before_server_start` of its lifespan, in an event loop that runs
   already, where the plugin starts the reader too; before the event loop runs,
   as in the manager of `Pyjo.Server.Prefork`, it does not.
+- An event function of `Pyjo.Server.Lambda` has no event loop between the
+  invocations, and no end of the server, so the plugin flushes the reader in the
+  event `finish` of the transaction, which comes outside of the event loop. It
+  tells such a request by `lambda.event` of its environment, not by
+  `AWS_LAMBDA_FUNCTION_NAME`, which a daemon behind the Lambda Web Adapter has
+  too. The export has no retry and ends half a second before the invocation
+  does, as a collector that does not answer would otherwise fail the function,
+  whose response is not sent yet. `service.instance.id` is made with the first
+  metrics, not with the reader, as the environments that SnapStart restores
+  share the state of one initialization.
 - The plugin takes the modules from `importlib.import_module` as `Any`, as
   pyright takes the regular package `Pyjo` of Pyjoyment, which hides the
   modules of the checkout.

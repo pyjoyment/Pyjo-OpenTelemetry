@@ -3,6 +3,7 @@ import Pyjo.Metrics
 import Pyjo.OpenTelemetry.MetricReader
 import Pyjo.Promise
 import Pyjo.Server.Daemon
+import Pyjo.Server.Lambda
 import Pyjo.UserAgent
 import Pyjoyment
 
@@ -16,6 +17,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 
 from unittest import mock
 
@@ -87,6 +89,94 @@ with subtest('Lifespan in an event loop that runs, as of an ASGI server'):
     Pyjo.Promise.new(lifespan()).wait()
     ok(len(collector.requests) >= 2, 'periodic exports and the last one')
     is_deeply_ok(reader._timers, {}, 'stopped')
+
+
+# The context of an invocation with the time that is left of it
+class Context:
+    def __init__(self, left):
+        self.left = left
+
+    def get_remaining_time_in_millis(self):
+        return self.left
+
+
+EVENT = {
+    'version': '2.0',
+    'rawPath': '/',
+    'headers': {'host': 'example.com'},
+    'requestContext': {'http': {'method': 'GET', 'path': '/', 'protocol': 'HTTP/1.1', 'sourceIp': '127.0.0.1'}},
+}
+
+
+# An event function, whose response tells whether the metrics were sent before it
+def function(collector, **options):
+    app, reader = application(endpoint=collector.endpoint, **options)
+    app.routes.get('/').to(cb=lambda c: c.render(text=str(len(collector.requests))))
+    return app, reader, Pyjo.Server.Lambda.new(app=app).to_lambda_app()
+
+
+def requests_counted(request):
+    return int(Collector.metrics(request)['http.server.request.duration']['histogram']['dataPoints'][0]['count'])
+
+
+with subtest('AWS Lambda'):
+    collector = Collector.Collector()
+    app, reader, handler = function(collector)
+    for i in range(3):
+        response = handler(EVENT, Context(3000))
+        is_deeply_ok((response['statusCode'], response['body']), (200, str(i)), 'response')
+        is_ok(len(collector.requests), i + 1, 'an export in each invocation')
+    is_deeply_ok([requests_counted(r) for r in collector.requests], [1, 2, 3], 'with the request of the invocation')
+    is_ok(len({Collector.resource(r)['service.instance.id'] for r in collector.requests}), 1, 'one instance')
+    is_deeply_ok(reader._timers, {}, 'no timer')
+    handler(EVENT, None)
+    is_ok(len(collector.requests), 4, 'without a context')
+
+with subtest('AWS Lambda: streaming response'):
+    collector = Collector.Collector()
+    app, reader, handler = function(collector)
+    app.server(server := Pyjo.Server.Lambda.new(app=app, invoke_mode='RESPONSE_STREAM'))
+    stream = server.run(EVENT, Context(3000))
+    ok(b''.join(stream).endswith(b'\0' * 8 + b'0'), 'response')
+    is_ok(len(collector.requests), 0, 'the export does not hold the stream')
+    stream.close()
+    is_ok(len(collector.requests), 1, 'export after it')
+
+with subtest('AWS Lambda: failures'):
+    collector = Collector.Collector((503, {}, {}))
+    app, reader, handler = function(collector)
+    app.log.level = 'warn'
+    messages = []
+    app.log.unsubscribe('message').on('message', lambda log, level, *lines: messages.append((level, ' '.join(lines))))
+    is_ok(handler(EVENT, Context(5000))['statusCode'], 200, 'response')
+    is_ok(len(collector.requests), 1, 'no retry')
+    is_ok(len(messages), 1, 'one message')
+    is_ok(messages[0][0], 'warn', 'warning')
+    like_ok(messages[0][1], r'503 Service Unavailable', 'the error')
+    handler(EVENT, Context(5000))
+    is_ok(requests_counted(collector.requests[-1]), 2, 'the next export has the values')
+
+    handler(EVENT, Context(400))
+    is_ok(len(collector.requests), 2, 'no export without the time for it')
+
+    # A collector that takes the connection and never answers
+    with socket.create_server(('127.0.0.1', 0)) as sock:
+        reader.exporter.url.port = sock.getsockname()[1]
+        start = time.monotonic()
+        is_ok(handler(EVENT, Context(1000))['statusCode'], 200, 'response without an answer of the collector')
+        elapsed = time.monotonic() - start
+        ok(0.4 <= elapsed < 0.95, 'the export ends before the invocation') or diag(f'{elapsed} s')
+    is_ok(len(messages), 2, 'a warning')
+
+with subtest('AWS Lambda: other servers'):
+    collector = Collector.Collector()
+    app, reader, handler = function(collector)
+    daemon = Pyjo.Server.Daemon.new(app=app, listen=['http://127.0.0.1'], silent=True).start()
+    ua = Pyjo.UserAgent.new(ioloop=Pyjo.IOLoop.singleton)
+    ua.get_p(f'http://127.0.0.1:{daemon.ports()[0]}/').wait()
+    ua.close()
+    daemon.stop()
+    is_ok(len(collector.requests), 0, 'no export at the end of a request')
 
 SCRIPT = """
 import Pyjoyment.Lite

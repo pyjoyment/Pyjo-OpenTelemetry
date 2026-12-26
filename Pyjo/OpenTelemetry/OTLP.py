@@ -262,27 +262,33 @@ class Pyjo_OpenTelemetry_OTLP(Pyjo.Base.object):
             ]
         }
 
-    def export_metrics_p(self, data: Pyjo.Metrics.Export.MetricsData, retry: bool = True) -> Pyjo.Promise.object:
+    def export_metrics_p(
+        self, data: Pyjo.Metrics.Export.MetricsData, retry: bool = True, timeout: float | None = None
+    ) -> Pyjo.Promise.object:
         """::
 
             promise = otlp.export_metrics_p(reader.collect())
             promise = otlp.export_metrics_p(reader.collect(), retry=False)
+            promise = otlp.export_metrics_p(reader.collect(), timeout=1)
 
         Send the metrics, and return a promise that is fulfilled once the
         collector has taken them, or rejected when it has not within
-        :attr:`timeout`. Metrics that the collector rejects a part of are a
-        warning in :attr:`log`, and nothing is sent without metrics. One of
-        several requests that fails does not stop the ones after it, and the
-        promise is rejected with the errors of all of them.
+        :attr:`timeout`, or the one given if it is shorter. Metrics that the
+        collector rejects a part of are a warning in :attr:`log`, and nothing
+        is sent without metrics. One of several requests that fails does not
+        stop the ones after it, and the promise is rejected with the errors of
+        all of them.
         """
         if self.max_data_points is not None:
             batches = list(_batches(data, self.max_data_points))
         else:
             batches = [data] if any(metrics.scope_metrics for metrics in data.resource_metrics) else []
-        return Pyjo.Promise.new(self._send(self.url, batches, retry)) if batches else Pyjo.Promise.resolve()
+        return Pyjo.Promise.new(self._send(self.url, batches, retry, timeout)) if batches else Pyjo.Promise.resolve()
 
-    async def _send(self, url: Pyjo.URL.object, batches: list[Pyjo.Metrics.Export.MetricsData], retry: bool) -> None:
-        deadline = time.monotonic() + self.timeout
+    async def _send(
+        self, url: Pyjo.URL.object, batches: list[Pyjo.Metrics.Export.MetricsData], retry: bool, timeout: float | None
+    ) -> None:
+        deadline = time.monotonic() + (self.timeout if timeout is None else min(timeout, self.timeout))
         errors: list[str] = []
 
         # A user agent of its own for the export, whose connection does not wait for the next one, with metrics that nobody

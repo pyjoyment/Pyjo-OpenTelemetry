@@ -72,6 +72,10 @@ when it stops. The options of the plugin are `endpoint`, `headers`, `interval`,
 a cloud without a collector, `authorize`, which adds a token or a signature to
 each request, and `max_data_points`, the most data points of a request.
 
+On AWS Lambda, the plugin sends the metrics at the end of each invocation, which
+waits for it, so a collector near the function and a short `timeout` keep it
+short.
+
 The metrics of the process and of Python, as the CPU time, the memory, the
 garbage collector and the uptime, are added with one line:
 
