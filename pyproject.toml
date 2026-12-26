@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "Pyjo-OpenTelemetry"
-version = "0.1.0.dev1"
+version = "0.1.0"
 description = "OpenTelemetry for Pyjoyment: the metrics of an application sent with OTLP, without an SDK."
 readme = "README.md"
 license = "Artistic-2.0"
