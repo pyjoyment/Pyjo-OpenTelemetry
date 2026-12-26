@@ -131,14 +131,29 @@ with subtest('Threads'):
     ok(len(collector.requests) - count <= 2, 'the last thread sends the last export')
     ok(len(collector.requests) > count, 'sent')
 
+
+# The instance of the service that the metrics of a reader have
+def instance_id(reader):
+    return reader.collect().resource_metrics[0].resource.attributes['service.instance.id']
+
+
 with subtest('Processes'):
     collector = Collector.Collector()
     reader, hits = application(collector)
-    instance = reader._instance
+    hits.add(1)
+    instance = instance_id(reader)
+    ok(instance, 'instance')
+    is_ok(instance_id(reader), instance, 'the same one')
     with mock.patch.object(os, 'getpid', return_value=1):
-        reader._process()
-        isnt_ok(reader._instance, instance, 'an instance of its own in a fork')
+        isnt_ok(instance_id(reader), instance, 'an instance of its own in a fork')
         is_deeply_ok(reader._timers, {}, 'without the timers of the parent')
+
+with subtest('Instance'):
+    # The environments of AWS Lambda that SnapStart restores, as copies of the state of one initialization
+    with mock.patch('uuid.uuid4', side_effect=AssertionError):
+        reader = Pyjo.OpenTelemetry.MetricReader.new()
+        metrics = Pyjo.Metrics.new().add_reader(reader)
+    ok(metrics.recording, 'no instance before the first metrics')
 
 with subtest('Interval'):
     is_ok(Pyjo.OpenTelemetry.MetricReader.new().interval, 60, 'default')
