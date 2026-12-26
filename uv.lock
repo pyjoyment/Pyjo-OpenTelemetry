@@ -372,7 +372,7 @@ wheels = [
 
 [[package]]
 name = "pyjo-opentelemetry"
-version = "0.1.0.dev1"
+version = "0.1.0"
 source = { editable = "." }
 default-groups = ["test"]
 dependencies = [
